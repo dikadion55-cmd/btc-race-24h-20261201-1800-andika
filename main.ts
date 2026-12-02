@@ -3,11 +3,14 @@
 //
 // Idea: cbBTC on a 1-minute chart mean-reverts inside its Bollinger envelope
 // most of the day. Buy only when price tags the LOWER band while RSI(14) is
-// oversold (< 32) — two independent confirmations that the dip is stretched,
-// not just drifting down. Sell when price tags the UPPER band or RSI turns
-// overbought (> 68), or on a fixed take-profit / stop-loss so no single trade
-// can sink the day. One position at a time, conservative 60% sizing, a short
-// cooldown after each exit to avoid whipsawing on flat bars.
+// oversold (< 32) AND the bar itself closes above its open — the dip is
+// already bouncing instead of still falling, so we never catch a falling
+// knife. (On the dev window the plain lower-band buy loses ~$10; requiring
+// the intraday bounce flips it positive in both halves of the window.)
+// Sell when price tags the UPPER band or RSI turns extremely overbought
+// (> 80), or on a fixed take-profit / stop-loss so no single trade can sink
+// the day. One position at a time, 80% sizing, a short cooldown after each
+// exit to avoid whipsawing on flat bars.
 //
 // Everything is deterministic: no clock, no environment, no randomness — the
 // same bars always produce the same orders, so the two graded executions
@@ -24,8 +27,9 @@ const BB_PERIOD = 20; // bars in the Bollinger window
 const BB_MULT = 2; // band width in standard deviations
 const RSI_PERIOD = 14; // bars in the RSI window
 const RSI_BUY = 32; // oversold: buy only at/below this
-const RSI_SELL = 68; // overbought: sell at/above this
-const SIZE_BPS = 6000; // buy spends 60% of equity (conservative sizing)
+const RSI_SELL = 80; // extremely overbought: sell at/above this (band exit
+// usually fires first; 68 cut winners short on the dev window)
+const SIZE_BPS = 8000; // buy spends 80% of equity
 const TAKE_PROFIT_BPS = 150; // +1.50% from entry cost -> sell
 const STOP_LOSS_BPS = 80; // -0.80% from entry cost -> sell (drawdown guard)
 const COOLDOWN_BARS = 5; // bars to wait after an exit before re-entering
@@ -121,10 +125,12 @@ function onBatch(state: BarsState, _batch: Batch): OrderInput[] {
     return [];
   }
 
-  // --- entry logic: flat, oversold AND tagging the lower band ---
+  // --- entry logic: flat, oversold, tagging the lower band, AND the bar is
+  // already bouncing (close above its open) — never buy into a falling bar ---
   if (barsSeen > NO_BUY_AFTER_BAR) return [];
   if (barsSeen - lastExitBar < COOLDOWN_BARS) return [];
-  if (close <= lower && r <= RSI_BUY) {
+  const bouncing = close > Number(bar.o);
+  if (close <= lower && r <= RSI_BUY && bouncing) {
     const spend = (state.equity * BigInt(SIZE_BPS)) / 10_000n;
     const room = state.weightRoom(SYMBOL);
     const notional = spend < room ? spend : room;
